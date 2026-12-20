@@ -1,0 +1,160 @@
+---
+// Shared-route viewer: https://wildbrains.github.io/mapplay/r/#1.w.<points>
+// The route is in the fragment, which never reaches the server; everything happens in the browser.
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const appStore = 'https://apps.apple.com/app/id1456242443';
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>A route drawn in Map Play</title>
+  <meta name="description" content="See this route's distance and time, and open it in Map Play to change it or plan your own." />
+  <meta property="og:title" content="A route drawn in Map Play" />
+  <meta property="og:description" content="Tap to see the route, its distance and travel time." />
+  <meta property="og:image" content={`https://wildbrains.github.io${base}/icon.png`} />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary" />
+  <link rel="apple-touch-icon" href={`${base}/apple-touch-icon.png`} />
+  <link rel="icon" href={`${base}/apple-touch-icon.png`} />
+  <script is:inline>
+    // Safari's Smart App Banner: "Open" hands the route to the app when it is installed.
+    (function () {
+      var m = document.createElement('meta');
+      m.name = 'apple-itunes-app';
+      m.content = 'app-id=1456242443' + (location.hash.length > 1 ? ', app-argument=mapplay://r' + location.hash : '');
+      document.head.appendChild(m);
+    })();
+  </script>
+  <style>
+    :root { --green: #0a9b74; --ink: #1d1d1f; --muted: #6e6e73; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: var(--ink); }
+    #map { position: fixed; inset: 0; background: #e9efe9; }
+    .card {
+      position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom));
+      max-width: 480px; margin: 0 auto; background: rgba(255,255,255,.96);
+      border-radius: 18px; padding: 16px 18px; box-shadow: 0 6px 30px rgba(0,0,0,.18);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+    .brand img { width: 22px; height: 22px; border-radius: 5px; }
+    .stats { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+    .distance { font-size: 30px; font-weight: 700; letter-spacing: -.5px; }
+    .time { font-size: 17px; color: var(--muted); }
+    .buttons { display: flex; gap: 10px; margin-top: 14px; }
+    .buttons a {
+      flex: 1; text-align: center; text-decoration: none; padding: 12px 10px; border-radius: 12px;
+      font-weight: 600; font-size: 16px;
+    }
+    .primary { background: var(--green); color: #fff; }
+    .secondary { background: #eef3f1; color: var(--green); }
+    .note { font-size: 12px; color: var(--muted); margin-top: 10px; }
+    .note a { color: var(--muted); }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div id="map" aria-label="Map of the shared route"></div>
+
+  <div class="card" id="card">
+    <div class="brand"><img src={`${base}/apple-touch-icon.png`} alt="" /> Map Play</div>
+    <div id="route" class="hidden">
+      <div class="stats">
+        <span class="distance" id="distance"></span>
+        <span class="time" id="time"></span>
+      </div>
+    </div>
+    <div id="empty" class="hidden">
+      <div class="distance" style="font-size:22px">This link has no route in it</div>
+      <div class="time">It may have been cut short when it was copied. Ask for the link again, or draw your own route.</div>
+    </div>
+    <div class="buttons">
+      <a class="primary hidden" id="open" href="#">Open in Map Play</a>
+      <a class="secondary" id="get" href={appStore}>Get Map Play</a>
+    </div>
+    <div class="note">Draw a route with your finger and see how far it is. Free on iPhone and iPad.
+      &middot; <a href={`${base}/privacy.html`}>Privacy</a></div>
+  </div>
+
+  <script>
+    import * as maplibregl from 'maplibre-gl';
+    import 'maplibre-gl/dist/maplibre-gl.css';
+    // Bundled builds have to say where MapLibre's (self-contained) worker file is.
+    import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+    import { decodeRoute, routeLength, MODES } from '../../lib/routeLink.js';
+
+    maplibregl.setWorkerUrl(workerUrl);
+    const route = decodeRoute(location.hash);
+    const $ = (id: string) => document.getElementById(id)!;
+
+    const region = (() => {
+      try { return (new Intl.Locale(navigator.language) as any).maximize().region as string; } catch { return ''; }
+    })();
+    const miles = ['US', 'GB', 'LR', 'MM'].includes(region);
+
+    function formatDistance(m: number) {
+      const unit = miles ? 1609.344 : 1000;
+      const v = m / unit;
+      const digits = v < 10 ? 2 : v < 100 ? 1 : 0;
+      return `${v.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: v < 10 ? 1 : 0 })} ${miles ? 'mi' : 'km'}`;
+    }
+    function formatTime(hours: number) {
+      const totalMin = Math.max(1, Math.round(hours * 60));
+      const h = Math.floor(totalMin / 60);
+      const min = totalMin % 60;
+      return h ? `${h} h ${min} min` : `${min} min`;
+    }
+
+    const map = new maplibregl.Map({
+      container: 'map',
+      style: 'https://tiles.openfreemap.org/styles/liberty',
+      center: route ? [route.points[0][1], route.points[0][0]] : [0, 20],
+      zoom: route ? 13 : 1.5,
+      attributionControl: false,
+    });
+
+    map.on('error', (e) => console.error('map error', e.error?.message || e));
+    (window as any).__map = map; // handy when debugging a link in the browser console
+
+    // Top right, so the card never covers the OpenStreetMap credit.
+    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
+
+    if (route) {
+      const meters = routeLength(route.points);
+      const mode = MODES[route.mode as keyof typeof MODES];
+      $('distance').textContent = formatDistance(meters);
+      $('time').textContent = `${formatTime(meters / mode.metersPerHour)} ${mode.label.toLowerCase()}`;
+      $('route').classList.remove('hidden');
+      const open = $('open') as HTMLAnchorElement;
+      open.href = 'mapplay://r' + location.hash;
+      open.classList.remove('hidden');
+      document.title = `${formatDistance(meters)} route · Map Play`;
+
+      const coords = route.points.map(([lat, lon]) => [lon, lat]);
+      const bounds = coords.reduce((b, c) => b.extend(c as [number, number]), new maplibregl.LngLatBounds(coords[0] as [number, number], coords[0] as [number, number]));
+      const card = $('card').getBoundingClientRect();
+      map.fitBounds(bounds, { padding: { top: 50, left: 40, right: 40, bottom: window.innerHeight - card.top + 30 }, maxZoom: 17, animate: false });
+
+      map.on('load', () => {
+        map.addSource('route', { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } });
+        map.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 9 } });
+        map.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#0a9b74', 'line-width': 5 } });
+      });
+      const dot = (color: string) => {
+        const el = document.createElement('div');
+        el.style.cssText = `width:16px;height:16px;border-radius:50%;background:${color};border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35)`;
+        return el;
+      };
+      new maplibregl.Marker({ element: dot('#0a9b74') }).setLngLat(coords[0] as [number, number]).addTo(map);
+      new maplibregl.Marker({ element: dot('#e5484d') }).setLngLat(coords[coords.length - 1] as [number, number]).addTo(map);
+    } else {
+      $('empty').classList.remove('hidden');
+    }
+
+    // When someone edits the fragment by hand, show the new route.
+    window.addEventListener('hashchange', () => location.reload());
+  </script>
+</body>
+</html>
